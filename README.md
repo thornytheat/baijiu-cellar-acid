@@ -41,7 +41,7 @@ PYTHONPATH=src python3 -m baijiu_cellar_acid.cli serve --host 127.0.0.1 --port 8
 | `src/baijiu_cellar_acid/cellar_row_reduce` | 基于整型微单位缩放（`1e9`）的精确交换归约器，保障乱序/分片/微批/填充下的比特级一致摘要，并支持无漂移延迟窖池撤回 |
 | `src/baijiu_cellar_acid/koji_param_accum` | 糟醅酸度演进回归模型微批梯度累加、终态全局 L2 范数裁剪、窖龄与步次衰减学习率调度、版本与代际围栏校验 |
 | `src/baijiu_cellar_acid/spoilage_gate` | 醋酸酸败与超高酸异常窖池鲁棒中位数/MAD 识别、移位对数域极端分值归一化、软衰减与零权隔离门控、过期策略版本拦截 |
-| `src/baijiu_cellar_acid/distill_ckpt_db` | SQLite WAL 持久化检查点账本（`distill_epochs`、`pit_commits`、`spoilage_holds`），支持 `BEGIN IMMEDIATE` 乐观并发、幂等提交键去重、延迟撤回与跨模块版本回滚隔离 |
+| `src/baijiu_cellar_acid/distill_ckpt_db` | SQLite WAL 持久化检查点账本（`distill_epochs`、`pit_commits`、`spoilage_holds`），支持 `BEGIN IMMEDIATE` 乐观并发、幂等提交键去重、跨批次规范主键查重（`ledger`/`batch` 双作用域裁决）、幂等精确撤回与跨模块版本回滚隔离 |
 | `src/baijiu_cellar_acid/ferment_parity` | 六拓扑（整批/单条/微批/乱序/跨窖排/注入填充）一致性校验器、`tracemalloc` 线性内存增长基线探针与故障回放验证框架 |
 
 ## HTTP 诊断与控制接口
@@ -50,9 +50,9 @@ PYTHONPATH=src python3 -m baijiu_cellar_acid.cli serve --host 127.0.0.1 --port 8
 
 - `GET /healthz`：检查服务存活状态、当前检查点代次、围栏版本号与 SQLite WAL 日志模式。
 - `GET /routes`：列出全部可用路由及说明。
-- `POST /api/v1/cellar/commit`：提交窖池采样微批，执行因果截断、对齐、酸败门控、微单位归约与检查点落盘。
+- `POST /api/v1/cellar/commit`：提交窖池采样微批，执行因果截断、跨批次规范主键查重、对齐、酸败门控、微单位归约与检查点落盘；可选 `dedupe_scope`（默认 `ledger` 全账本查重，`batch` 仅核当前批次）。
 - `GET /api/v1/cellar/epochs`：查询历史提交与回滚后的检查点列表及酸败隔离记录统计。
-- `POST /api/v1/cellar/retract`：对已提交的迟到/误采窖池单条记录执行精确减法撤回并生成新检查点。
+- `POST /api/v1/cellar/retract`：对已提交的迟到/误采窖池单条记录执行精确减法撤回并生成新检查点；同键重试与重复撤回为幂等 no-op，始终只移除这一条。
 - `POST /api/v1/cellar/rollback`：将账本回滚至目标检查点，同步递增跨模块围栏与策略版本以隔离旧累加器。
 
 ## 二期演进规划

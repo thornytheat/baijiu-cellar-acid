@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Tuple
 
 from baijiu_cellar_acid.cellar_row_reduce.contracts import (
@@ -10,9 +10,20 @@ from baijiu_cellar_acid.cellar_row_reduce.contracts import (
 from baijiu_cellar_acid.koji_param_accum.contracts import AcidityModelWeights
 from baijiu_cellar_acid.spoilage_gate.contracts import PitSpoilageDecision
 
+CanonicalKey = Tuple[str, str, int, int]
+
 
 class EpochConflictError(RuntimeError):
     """Raised when optimistic concurrency or epoch fencing detects a stale writer."""
+
+
+@dataclass(frozen=True)
+class DedupeReport:
+    """Outcome of cross-batch / intra-batch canonical-key deduplication for a commit."""
+
+    suppressed_canonical_keys: Tuple[CanonicalKey, ...] = ()
+    suppressed_count: int = 0
+    accepted_pit_commits: int = 0
 
 
 @dataclass(frozen=True)
@@ -25,6 +36,9 @@ class CommitEpochRequest:
     weights: AcidityModelWeights
     pit_deltas: Tuple[PitMicroDelta, ...]
     spoilage_decisions: Tuple[PitSpoilageDecision, ...] = ()
+    # "ledger" (default): reject canonical keys already present in the account.
+    # "batch": only suppress duplicates carried inside this request itself.
+    dedupe_scope: str = "ledger"
 
 
 @dataclass(frozen=True)
@@ -39,6 +53,7 @@ class EpochCheckpointRecord:
     state_digest: str
     weight_digest: str
     idempotent_replay: bool = False
+    dedupe_report: DedupeReport = field(default_factory=DedupeReport)
 
 
 @dataclass(frozen=True)

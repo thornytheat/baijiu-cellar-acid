@@ -82,6 +82,7 @@ class CellarRequestRouter:
                     micro_batch_size=int(payload.get("micro_batch_size", 8)),
                     expected_epoch_id=payload.get("expected_epoch_id"),
                     policy_revision=payload.get("policy_revision"),
+                    dedupe_scope=str(payload.get("dedupe_scope", "ledger")),
                 )
                 return int(HTTPStatus.OK), result
 

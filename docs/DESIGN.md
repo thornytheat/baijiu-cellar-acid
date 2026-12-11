@@ -61,6 +61,13 @@ pit_mash_ingest
 - 通过 `expected_epoch_id` 与 `expected_epoch_fence` 实现乐观并发冲突检测，并通过 `batch_key` 唯一约束实现幂等重放；
 - 执行 `rollback_to_epoch` 时将失效代次标记为 `rolled_back`，递增全局 `epoch_fence` 与 `active_policy_revision`，同步刷新归约器、优化器与酸败门控围栏。
 
+### 3.7 跨批次规范主键查重与撤回幂等 (`distill_ckpt_db` + `pipeline`)
+- 黄水采样以 `(cellar_row_id, pit_code, ferment_day, sample_seq)` 四元组为规范主键。重传同窖同序号采样时，默认 `ledger` 作用域在写入事务内通过 `idx_pit_commits_key` 索引与内存活动键镜像做 O(1) 集合查重，先写者胜，全账本只计一次；镜像在每次提交/撤回/回滚后失效重建，仅保存小型四元组，保证大批量耗时与峰值内存不超过原基准两倍；
+- 查重在 ingest 之后、对齐/酸败门控/整型归约/梯度累加之前执行，被抑制样本不进入任何下游计算，因此单条、微批分片与乱序拓扑下账目 `state_digest` 与模型 `weight_digest` 保持比特级一致；
+- `pit_commits` 以 `active` 标记表达“当前是否在账”，撤回仅将唯一活动行置 `active = 0` 并做精确整型减法。撤回请求键 `retract_request_key` 持久化在明细行上，使同键重试与回滚后的重放都满足“至多生效一次、始终只移除这一条”，且不再触发 `distill_epochs.batch_key` 唯一约束崩溃；
+- 回滚复位撤回标志但保留请求键：被撤销的样本重新计入账目，同一撤回请求可在新代次重新生效恰好一次；旧版数据库通过启动迁移自动补齐 `active`、`retraction_epoch_id`、`retract_request_key` 列并修复历史重复活动行；
+- `dedupe_scope = "batch"` 是显式可选的快速模式：跳过账本历史查询，只去重批内重复，代价是跨批次旧副本会残留。系统默认裁决为正确性优先的 `ledger` 模式。
+
 ## 4. 二期扩展预留
 
 - **分片校验和增量同步**：为跨厂区窖池同步引入按窖排粒度的增量状态摘要交换接口；

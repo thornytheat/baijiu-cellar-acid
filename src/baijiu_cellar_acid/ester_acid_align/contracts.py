@@ -63,6 +63,10 @@ class AlignedPitFeature:
     target_acid_delta: float
     cellar_age_years: int
 
+    @property
+    def canonical_key(self) -> Tuple[str, str, int, int]:
+        return (self.cellar_row_id, self.pit_code, self.ferment_day, self.sample_seq)
+
 
 @dataclass(frozen=True)
 class AlignmentBatchResult:

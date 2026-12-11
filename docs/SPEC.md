@@ -34,8 +34,14 @@
 ### 2.3 SQLite 账本表结构 (`distill_ckpt_db`)
 1. `ledger_meta`：单行元数据表，维护 `current_epoch_id`、`current_epoch_fence`、`active_policy_revision`。
 2. `distill_epochs`：检查点主表，按 `batch_key UNIQUE` 保证幂等，记录 `status`（`committed` / `rolled_back`）、序列化累加器、模型权重与摘要。
-3. `pit_commits`：单窖池微单位增量明细表，支持按四元组主键定位并标记 `retracted = 1`。
+3. `pit_commits`：单窖池微单位增量明细表，支持按四元组主键定位并标记 `retracted = 1`。新版本追加 `active`（该行当前是否计入账目）、`retraction_epoch_id`（撤回检查点代次）与 `retract_request_key`（撤回幂等键，回滚不清除）三列；旧库启动时自动迁移并回填。
 4. `spoilage_holds`：酸败衰减与隔离审计表，记录 `decision_label`、`risk_logit`、`normalized_risk_prob`、`attenuation_weight`、`reason` 与 `policy_revision`。
+
+### 2.4 跨批次规范主键查重与撤回幂等
+- 规范主键为四元组 `(cellar_row_id, pit_code, ferment_day, sample_seq)`。同一采样无论重传到哪个批次，在默认 `dedupe_scope = "ledger"` 下全账本只计一次，采用先写者胜（first-write-wins）；查重在对齐、归约与梯度累加之前执行，保证账目摘要与模型权重看到完全相同的存活样本集。
+- `dedupe_scope = "batch"` 仅核当前批次：跳过账本历史查询，速度更快但会保留跨批次旧副本；批内重复在两种作用域下都必然去重。该裁决由调用方显式选择，默认选择正确性优先的 `ledger`，其索引化集合查找的大批量耗时与峰值内存不超过原基准两倍。
+- 撤回始终只移除该主键当前唯一的活动增量（精确整型减法）。同一撤回请求（相同 `retract_batch_key` 与主键）重试、或用新请求键撤回已撤回的窖池，均返回 `already_retracted = true` 的幂等回执，绝不第二次扣减，也不再因 `batch_key` 唯一约束报错；请求键复用指向不同窖池时返回 `400`。
+- 回滚至某检查点时：晚于目标代次的增量行 `active = 0`；被回滚代次撤销的撤回会复位（样本重新计入、`retracted` 清零），但 `retract_request_key` 保留，使同一撤回请求在回滚后可重新生效恰好一次，再次重试仍为幂等 no-op。
 
 ## 3. HTTP API 契约
 
@@ -66,19 +72,20 @@
   "micro_batch_size": 8,
   "expected_epoch_id": 0,
   "policy_revision": 1,
+  "dedupe_scope": "ledger",
   "readings": []
 }
 ```
 响应状态码：
-- `200 OK`：提交成功或幂等重放（返回 `idempotent_replay` 标记、统计指标、更新后权重及摘要）；
-- `400 Bad Request`：字段缺失、JSON 格式错误或策略/修订号校验失败；
+- `200 OK`：提交成功或幂等重放（返回 `idempotent_replay` 标记、统计指标、更新后权重及摘要）；响应体含 `dedupe_scope` 与 `dedupe_summary`（`suppressed_count`、`suppressed_canonical_keys`、`ledger_duplicate_count`）；
+- `400 Bad Request`：字段缺失、JSON 格式错误、策略/修订号校验失败或 `dedupe_scope` 非 `ledger`/`batch`；
 - `409 Conflict`：乐观并发冲突（`expected_epoch_id` 或围栏不匹配）。
 
 ### `GET /api/v1/cellar/epochs?include_rolled_back=true`
 返回当前账本元数据、检查点列表及 `spoilage_holds_count`。
 
 ### `POST /api/v1/cellar/retract`
-请求体需提供 `cellar_row_id`、`pit_code`、`ferment_day`、`sample_seq` 与 `retract_batch_key`。成功返回 `200 OK` 及撤回后最新 `state_digest`；未命中返回 `404 Not Found`。
+请求体需提供 `cellar_row_id`、`pit_code`、`ferment_day`、`sample_seq` 与 `retract_batch_key`。成功返回 `200 OK` 及撤回后最新 `state_digest`；同一请求重试或对已撤回窖池重复撤回返回 `200 OK` 且 `already_retracted = true`（幂等 no-op，不重复扣减）；未命中返回 `404 Not Found`；`retract_batch_key` 已被其他窖池的撤回占用返回 `400 Bad Request`。
 
 ### `POST /api/v1/cellar/rollback`
 请求体需提供 `target_epoch_id`。成功返回 `200 OK` 及递增后的 `new_epoch_fence`、`new_policy_revision` 与恢复后摘要；目标不存在返回 `404 Not Found`。

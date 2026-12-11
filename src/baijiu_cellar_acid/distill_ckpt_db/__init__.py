@@ -1,5 +1,6 @@
 from .contracts import (
     CommitEpochRequest,
+    DedupeReport,
     EpochCheckpointRecord,
     EpochConflictError,
     RetractionReceipt,
@@ -10,6 +11,7 @@ from .service import DistillCkptDbService
 
 __all__ = [
     "CommitEpochRequest",
+    "DedupeReport",
     "DistillCkptDbService",
     "EpochCheckpointRecord",
     "EpochConflictError",
